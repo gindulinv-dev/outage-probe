@@ -62,3 +62,13 @@ export function summarize(d) {
     schNames: Object.keys(d.preset.sch_names).length,
   };
 }
+
+// Причина отказа по видимому тексту страницы ошибки. null: это не отказ защиты сайта (обычный сбой, стоит повторить).
+// Берём только код и вид отказа: IP и Incident ID со страницы в публичный лог не попадают.
+export function blockReason(text) {
+  const t = String(text || '');
+  if (!/Access Denied|blocked by our security (service|policy)|заблокована нашою політикою безпеки/i.test(t)) return null;
+  const code = (/\bError\s+(\d{1,4})\b/i.exec(t) || [])[1];
+  const byCountry = /country address that is blocked|адреси країни, яка заблокована/i.test(t);
+  return `${byCountry ? 'сайт закрыл доступ с адресов этой страны' : 'отказ защиты сайта'}${code ? ` (Error ${code})` : ''}`;
+}
