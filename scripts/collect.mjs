@@ -1,3 +1,8 @@
+// VERSION: 1.1 (2026-12-30)
+// Журнал версий (новые сверху, хранить последние 5):
+//   1.1 (2026-12-30): при ответе 4xx/5xx причина читается со страницы (blockReason) и уходит в лог и в алерт бота;
+//                     при отказе защиты сайта повторов в этом запуске нет (раньше 3 запроса подряд)
+//
 // Сборщик: открывает страницу ДТЭК браузером, достаёт fact и preset, шлёт в Worker (/ingest).
 //
 // Env (секреты репозитория): WORKER_URL, INGEST_TOKEN
@@ -9,7 +14,7 @@
 
 import crypto from 'node:crypto';
 import { chromium } from 'playwright';
-import { extractFromHtml, validateData, summarize } from './lib/extract.mjs';
+import { extractFromHtml, validateData, summarize, blockReason } from './lib/extract.mjs';
 
 const DTEK_URL = process.env.DTEK_URL || 'https://www.dtek-oem.com.ua/ua/shutdowns';
 const WORKER_URL = (process.env.WORKER_URL || '').replace(/\/+$/, '');
@@ -52,6 +57,19 @@ async function readFromPage(page) {
   return { data: validateData(extractFromHtml(html)), via: 'html', bytes: html.length };
 }
 
+// Видимый текст страницы вместе с фреймами: страница отказа Imperva лежит внутри iframe.
+async function visibleText(page) {
+  const parts = [];
+  for (const frame of page.frames()) {
+    try {
+      parts.push(await frame.evaluate(() => (document.body ? document.body.innerText : '')));
+    } catch {
+      // фрейм недоступен: обойдёмся остальными
+    }
+  }
+  return parts.join('\n');
+}
+
 async function collectOnce(browser) {
   const context = await browser.newContext({
     userAgent:
@@ -64,7 +82,10 @@ async function collectOnce(browser) {
     const resp = await page.goto(DTEK_URL, { waitUntil: 'networkidle', timeout: 120_000 });
     await page.waitForTimeout(500);
     const status = resp ? resp.status() : null;
-    if (status && status >= 400) throw new Error(`ДТЭК ответил HTTP ${status}`);
+    if (status && status >= 400) {
+      const reason = blockReason(await visibleText(page));
+      throw Object.assign(new Error(`ДТЭК ответил HTTP ${status}${reason ? `: ${reason}` : ''}`), { blocked: !!reason });
+    }
     return await readFromPage(page);
   } finally {
     await page.close();
@@ -84,6 +105,8 @@ async function collectWithRetry() {
       } catch (e) {
         lastErr = e;
         console.warn(`[WARN] попытка ${attempt}/${MAX_RETRY}: ${String((e && e.message) || e).slice(0, 200)}`);
+        // Сайт отказал намеренно: повтор через секунды ничего не изменит, следующая проверка будет в следующем запуске
+        if (e && e.blocked) break;
         if (attempt < MAX_RETRY) await sleep(BACKOFF_MS * attempt + Math.floor(Math.random() * 500));
       }
     }
