@@ -31,7 +31,14 @@ const pageConst = () => `<html><body><script>
 
 async function run({ dtek, workerStatus = 200, token = 'tok' }) {
   const received = [];
+  let hits = 0;
   const dt = await listen((req, res) => {
+    if (req.url === '/') hits++;
+    if (dtek.block) {
+      // Как у ДТЭК: ответ 403, текст отказа внутри iframe
+      res.writeHead(req.url === '/' ? 403 : 200, { 'content-type': 'text/html; charset=utf-8' });
+      return res.end(req.url === '/' ? '<html><body><iframe src="/block"></iframe></body></html>' : dtek.block);
+    }
     if (dtek.status) {
       res.writeHead(dtek.status);
       return res.end('nope');
@@ -64,7 +71,7 @@ async function run({ dtek, workerStatus = 200, token = 'tok' }) {
   const code = await new Promise((r) => child.on('close', r));
   dt.srv.close();
   wk.srv.close();
-  return { code, out, received };
+  return { code, out, received, hits };
 }
 
 test('страница с window.DisconSchedule: данные уходят в Worker', { timeout: 90_000 }, async () => {
@@ -100,6 +107,19 @@ test('ДТЭК отвечает 503: отчёт об ошибке', { timeout: 9
   const r = await run({ dtek: { status: 503 } });
   assert.equal(r.code, 0, r.out);
   assert.match(r.received[0].body.error, /503/);
+  assert.equal(r.hits, 2, 'обычный сбой повторяется');
+});
+
+test('отказ по стране: причина в отчёте, без повторов, IP не в логе', { timeout: 90_000 }, async () => {
+  const r = await run({
+    dtek: {
+      block: '<h3>You are trying to connect to the site from a country address that is blocked by our security policy.</h3><p>Access Denied</p><p>Error 15</p><p>Your IP: 203.0.113.7</p>',
+    },
+  });
+  assert.equal(r.code, 0, r.out);
+  assert.equal(r.hits, 1);
+  assert.equal(r.received[0].body.error, 'ДТЭК ответил HTTP 403: сайт закрыл доступ с адресов этой страны (Error 15)');
+  assert.doesNotMatch(r.out + r.received[0].body.error, /203\.0\.113/);
 });
 
 test('Worker отверг токен (403): запуск красный, без повторов', { timeout: 90_000 }, async () => {

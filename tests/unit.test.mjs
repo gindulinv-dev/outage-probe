@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { extractObject, extractFromHtml, validateData, summarize } from '../scripts/lib/extract.mjs';
+import { extractObject, extractFromHtml, validateData, summarize, blockReason } from '../scripts/lib/extract.mjs';
 
 const mirror = JSON.parse(fs.readFileSync(new URL('./fixtures/odesa.json', import.meta.url), 'utf8'));
 const page = (fact, preset) =>
@@ -53,4 +53,12 @@ test('summarize на настоящих данных', () => {
   assert.equal(s.groupsToday, 12);
   assert.equal(s.schNames, 12);
   assert.equal(s.today, 1793743200);
+});
+
+test('причина отказа: по стране, прочий отказ защиты, обычная ошибка', () => {
+  const byCountry = 'Ви намагаєтесь підключитися до сайту з адреси країни, яка заблокована нашою політикою безпеки.\nAccess Denied\nError 15\nYour IP: 203.0.113.7';
+  assert.equal(blockReason(byCountry), 'сайт закрыл доступ с адресов этой страны (Error 15)');
+  assert.equal(blockReason('Access Denied\nError 16\nThis request was blocked by our security service'), 'отказ защиты сайта (Error 16)');
+  assert.equal(blockReason('502 Bad Gateway'), null);
+  assert.equal(blockReason(''), null);
 });
